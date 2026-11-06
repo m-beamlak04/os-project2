@@ -1,0 +1,12 @@
+# CLion / JetBrains
+.idea/
+
+# CMake build directories
+cmake-build-*/
+build/
+
+# Compiled files
+*.o
+*.out
+*.exe
+*.dSYM/
