@@ -13,12 +13,22 @@ int main(void) {
 
     // Create two worker threads
     for (int i = 0; i < 2; i++) {
-        pthread_create(&threads[i], NULL, worker, &ids[i]);
+        int result = pthread_create(&threads[i], NULL, worker, &ids[i]);
+
+        if (result != 0) {
+            fprintf(stderr, "Failed to create worker %d: %d\n", i, result);
+            return 1;
+        }
     }
 
     // Wait for both workers to finish
     for (int i = 0; i < 2; i++) {
-        pthread_join(threads[i], NULL);
+        int result = pthread_join(threads[i], NULL);
+
+        if (result != 0) {
+            fprintf(stderr, "Failed to join worker %d: %d\n", i, result);
+            return 1;
+        }
     }
 
     printf("Main: Both workers finished!\n");

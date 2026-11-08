@@ -10,3 +10,6 @@ build/
 *.out
 *.exe
 *.dSYM/
+
+# macOS files
+.DS_Store
