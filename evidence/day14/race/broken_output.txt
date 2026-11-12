@@ -1,0 +1,5 @@
+1. T0 READ counter=0, private=0
+2. T1 READ counter=0, private=0
+3. T1 WRITE private=1 to counter
+4. T0 WRITE private=1 to counter
+Final Counter: 1

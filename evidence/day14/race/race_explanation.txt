@@ -1,0 +1,39 @@
+1. Why the broken experiment produces a final counter of 1:
+
+The broken experiment is guaranteed to produce a final counter of 1 because we are using a gate barrier to
+intentionally force a lost update. The gate_mutex protects the readers_ready variable, which tracks how many threads
+have reached the gate after reading the counter. The gate_cv makes the first thread temporarily wait while releasing
+the gate mutex until the second thread reaches the gate. Once both threads have read the counter, they are allowed to
+continue. Since both threads already read 0 and calculated 1 privately, they will both write 1 regardless of which
+thread writes first. This is why the final counter is 1 instead of 2.
+
+2. Why atomic loads and stores do not make the entire increment atomic:
+
+Even though atomic_load and atomic_store are individually atomic operations, that does not mean the entire increment
+is atomic. The increment involves multiple operations, which are reading, modifying, and writing. For the entire
+increment to be atomic, these operations need to be protected together as one indivisible operation. Otherwise,
+another thread could read the old value before the first thread finishes updating it, which can cause a lost update.
+
+3. Why the repaired experiment produces a final counter of 2:
+
+Unlike our broken worker, in our repaired worker we acquire repair_mutex and perform the load, increment, and store
+before releasing it. All three operations are protected by the same mutex lock. This means another thread cannot enter
+that protected section while the first thread is still performing its increment. So the second thread will read the
+updated counter instead of the old value. That is why both increments are preserved and the final counter becomes 2.
+
+4. Why placing the gate inside repair_mutex could cause deadlock:
+
+If we placed the gate inside the repaired worker while holding repair_mutex, we could end up with a deadlock.
+For example, T0 could acquire repair_mutex and then wait at the gate for T1 to arrive. However, T1 would also need to
+acquire repair_mutex before it could reach the gate, but T0 is still holding that lock. Even though pthread_cond_wait
+temporarily releases gate_mutex while waiting, it does not release repair_mutex. So T0 would be waiting for T1 to reach
+the gate, while T1 would be waiting for T0 to release repair_mutex. Neither thread could continue.
+
+5. Gates and locks used in the source code:
+
+In the broken worker, atomic_load and atomic_store are used for the individual read and write operations. The gate_mutex
+protects readers_ready, which keeps track of how many threads have reached the gate. The gate_cv is used with
+pthread_cond_wait and pthread_cond_broadcast to make the first thread wait until the second thread reaches the gate.
+This guarantees that both threads read the counter before either one writes. In the repaired worker, repair_mutex
+protects the entire read-modify-write sequence. This prevents the threads from interfering with each other's
+increments and makes sure the final counter is 2.
