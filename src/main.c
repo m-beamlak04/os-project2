@@ -44,16 +44,16 @@ typedef struct {
     Configuration *config;
 } WorkerData;
 
+// Converts a configuration value to an integer and rejects invalid input
 int validate_integer(const char *text, int *value) {
     char *end;
     errno = 0;
 
     long number = strtol(text, &end, 10);
 
-    if (text == end || errno == ERANGE ||
-        number < INT_MIN || number > INT_MAX) {
+    if (text == end || errno == ERANGE || number < INT_MIN || number > INT_MAX) {
         return 0;
-        }
+    }
 
     while (isspace((unsigned char)*end)) {
         end++;
@@ -67,6 +67,8 @@ int validate_integer(const char *text, int *value) {
     return 1;
 }
 
+// Reads the configuration file and checks for missing, duplicate, unknown, or invalid
+// settings before starting any threads.
 int load_config(const char *filename, Configuration *config) {
     FILE *file = fopen(filename, "r");
 
@@ -83,6 +85,7 @@ int load_config(const char *filename, Configuration *config) {
     int minimums[] = {0, 0, 1, 1, 1, 0};
     int maximums[] = {9999, 10000, 8, 8, 64, 10};
 
+    // Track the values we read and which required keys have already appeared
     int values[6] = {0};
     int seen[6] = {0};
 
@@ -207,6 +210,8 @@ int dequeue(JobQueue *queue, Job *job) {
     return 1;
 }
 
+// Sets up an empty queue and initializes the mutex and condition variables. If initialization fails, it
+// cleans up anything already initialized.
 int initialize_shared_queue(SharedQueue *shared, int capacity) {
     shared->queue.capacity = capacity;
     shared->queue.head = 0;
@@ -231,6 +236,7 @@ int initialize_shared_queue(SharedQueue *shared, int capacity) {
     return 1;
 }
 
+// Releases the synchronization resources after all threads have finished
 void destroy_shared_queue(SharedQueue *shared) {
     pthread_cond_destroy(&shared->not_full);
     pthread_cond_destroy(&shared->not_empty);
@@ -248,6 +254,8 @@ Job create_job(int id, int seed) {
     return job;
 }
 
+// Adds a job safely. If the queue is full, the producer waits and temporarily releases
+// the mutex so consumers can remove jobs.
 void put_job(SharedQueue *shared, Job job) {
     pthread_mutex_lock(&shared->mutex);
 
@@ -257,10 +265,13 @@ void put_job(SharedQueue *shared, Job job) {
 
     enqueue(&shared->queue, job);
 
+    // Wake a consumer that may be waiting for a job
     pthread_cond_signal(&shared->not_empty);
     pthread_mutex_unlock(&shared->mutex);
 }
 
+// Removes a job safely. If the queue is empty, the consumer waits and temporarily releases
+// the mutex so producers can add jobs.
 Job get_job(SharedQueue *shared) {
     pthread_mutex_lock(&shared->mutex);
 
@@ -271,25 +282,24 @@ Job get_job(SharedQueue *shared) {
     Job job;
     dequeue(&shared->queue, &job);
 
+    // Wake a producer that may be waiting for space
     pthread_cond_signal(&shared->not_full);
     pthread_mutex_unlock(&shared->mutex);
 
     return job;
 }
 
+// Each producer generates its assigned job IDs without overlapping with the other producers
 void *producer_worker(void *arg) {
     WorkerData *data = (WorkerData *)arg;
 
     int id = data->id;
     Configuration *config = data->config;
 
-    for (int job_id = id + 1;
-         job_id <= config->jobs;
-         job_id += config->producers) {
-
+    for (int job_id = id + 1; job_id <= config->jobs; job_id += config->producers) {
         Job job = create_job(job_id, config->seed);
         put_job(data->shared, job);
-         }
+    }
 
     return NULL;
 }
@@ -300,6 +310,7 @@ void *consumer_worker(void *arg) {
     while (1) {
         Job job = get_job(data->shared);
 
+        // A STOP job tells this consumer to exit its loop
         if (job.is_stop) {
             break;
         }
@@ -347,6 +358,8 @@ int main(void) {
                        producer_worker, &producer_data[i]);
     }
 
+    // Wait for all producers before adding STOP jobs, so consumers do not exit while normal
+    // jobs are still being produced.
     for (int i = 0; i < config.producers; i++) {
         pthread_join(producers[i], NULL);
     }
@@ -354,10 +367,12 @@ int main(void) {
     Job stop = {0};
     stop.is_stop = 1;
 
+    // Add one STOP job per consumer through the same bounded queue
     for (int i = 0; i < config.consumers; i++) {
         put_job(&shared, stop);
     }
 
+    // Wait for all consumers to exit before destroying the shared queue
     for (int i = 0; i < config.consumers; i++) {
         pthread_join(consumers[i], NULL);
     }
