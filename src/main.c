@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
+#include <pthread.h>
 
 typedef struct {
     int id;
@@ -21,6 +22,14 @@ typedef struct {
 } JobQueue;
 
 typedef struct {
+    JobQueue queue;
+
+    pthread_mutex_t mutex;
+    pthread_cond_t not_empty;
+    pthread_cond_t not_full;
+} SharedQueue;
+
+typedef struct {
     int seed;
     int jobs;
     int producers;
@@ -28,6 +37,12 @@ typedef struct {
     int capacity;
     int delay_ms;
 } Configuration;
+
+typedef struct {
+    int id;
+    SharedQueue *shared;
+    Configuration *config;
+} WorkerData;
 
 int validate_integer(const char *text, int *value) {
     char *end;
@@ -192,6 +207,36 @@ int dequeue(JobQueue *queue, Job *job) {
     return 1;
 }
 
+int initialize_shared_queue(SharedQueue *shared, int capacity) {
+    shared->queue.capacity = capacity;
+    shared->queue.head = 0;
+    shared->queue.tail = 0;
+    shared->queue.occupancy = 0;
+
+    if (pthread_mutex_init(&shared->mutex, NULL) != 0) {
+        return 0;
+    }
+
+    if (pthread_cond_init(&shared->not_empty, NULL) != 0) {
+        pthread_mutex_destroy(&shared->mutex);
+        return 0;
+    }
+
+    if (pthread_cond_init(&shared->not_full, NULL) != 0) {
+        pthread_cond_destroy(&shared->not_empty);
+        pthread_mutex_destroy(&shared->mutex);
+        return 0;
+    }
+
+    return 1;
+}
+
+void destroy_shared_queue(SharedQueue *shared) {
+    pthread_cond_destroy(&shared->not_full);
+    pthread_cond_destroy(&shared->not_empty);
+    pthread_mutex_destroy(&shared->mutex);
+}
+
 Job create_job(int id, int seed) {
     Job job;
 
@@ -203,6 +248,71 @@ Job create_job(int id, int seed) {
     return job;
 }
 
+void put_job(SharedQueue *shared, Job job) {
+    pthread_mutex_lock(&shared->mutex);
+
+    while (shared->queue.occupancy == shared->queue.capacity) {
+        pthread_cond_wait(&shared->not_full, &shared->mutex);
+    }
+
+    enqueue(&shared->queue, job);
+
+    pthread_cond_signal(&shared->not_empty);
+    pthread_mutex_unlock(&shared->mutex);
+}
+
+Job get_job(SharedQueue *shared) {
+    pthread_mutex_lock(&shared->mutex);
+
+    while (shared->queue.occupancy == 0) {
+        pthread_cond_wait(&shared->not_empty, &shared->mutex);
+    }
+
+    Job job;
+    dequeue(&shared->queue, &job);
+
+    pthread_cond_signal(&shared->not_full);
+    pthread_mutex_unlock(&shared->mutex);
+
+    return job;
+}
+
+void *producer_worker(void *arg) {
+    WorkerData *data = (WorkerData *)arg;
+
+    int id = data->id;
+    Configuration *config = data->config;
+
+    for (int job_id = id + 1;
+         job_id <= config->jobs;
+         job_id += config->producers) {
+
+        Job job = create_job(job_id, config->seed);
+        put_job(data->shared, job);
+         }
+
+    return NULL;
+}
+
+void *consumer_worker(void *arg) {
+    WorkerData *data = (WorkerData *)arg;
+
+    while (1) {
+        Job job = get_job(data->shared);
+
+        if (job.is_stop) {
+            break;
+        }
+
+        int result = job.payload * job.units + job.id;
+
+        printf("C%d completed Job %d: result=%d\n",
+               data->id, job.id, result);
+    }
+
+    return NULL;
+}
+
 int main(void) {
     Configuration config;
 
@@ -210,29 +320,51 @@ int main(void) {
         return 1;
     }
 
-    printf("Configuration loaded successfully!\n");
-    printf("Seed: %d\n", config.seed);
-    printf("Jobs: %d\n", config.jobs);
-    printf("Producers: %d\n", config.producers);
-    printf("Consumers: %d\n", config.consumers);
-    printf("Capacity: %d\n", config.capacity);
-    printf("Delay: %d ms\n", config.delay_ms);
+    SharedQueue shared;
 
-    printf("\nGenerated jobs:\n");
-
-    int expected_sum = 0;
-
-    for (int id = 1; id <= config.jobs; id++) {
-        Job job = create_job(id, config.seed);
-
-        int result = job.payload * job.units + job.id;
-        expected_sum += result;
-
-        printf("Job %d: payload=%d, units=%d, result=%d\n",
-               job.id, job.payload, job.units, result);
+    if (!initialize_shared_queue(&shared, config.capacity)) {
+        fprintf(stderr, "Failed to initialize shared queue.\n");
+        return 1;
     }
 
-    printf("Expected result_sum: %d\n", expected_sum);
+    pthread_t producers[8];
+    pthread_t consumers[8];
+
+    WorkerData producer_data[8];
+    WorkerData consumer_data[8];
+
+    for (int i = 0; i < config.consumers; i++) {
+        consumer_data[i] = (WorkerData){i, &shared, &config};
+
+        pthread_create(&consumers[i], NULL,
+                       consumer_worker, &consumer_data[i]);
+    }
+
+    for (int i = 0; i < config.producers; i++) {
+        producer_data[i] = (WorkerData){i, &shared, &config};
+
+        pthread_create(&producers[i], NULL,
+                       producer_worker, &producer_data[i]);
+    }
+
+    for (int i = 0; i < config.producers; i++) {
+        pthread_join(producers[i], NULL);
+    }
+
+    Job stop = {0};
+    stop.is_stop = 1;
+
+    for (int i = 0; i < config.consumers; i++) {
+        put_job(&shared, stop);
+    }
+
+    for (int i = 0; i < config.consumers; i++) {
+        pthread_join(consumers[i], NULL);
+    }
+
+    destroy_shared_queue(&shared);
+
+    printf("All threads finished successfully.\n");
 
     return 0;
 }
