@@ -13,3 +13,6 @@ build/
 
 # macOS files
 .DS_Store
+
+# Generated event trace
+/events.csv

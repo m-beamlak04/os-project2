@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <stdio.h>
 #include <pthread.h>
+#include <time.h>
 
 typedef struct {
     int id;
@@ -12,6 +13,15 @@ typedef struct {
     int units;
     int is_stop;
 } Job;
+
+typedef struct {
+    int seq;
+    char actor[16];
+    char event[16];
+    char job_id[16];
+    int occupancy;
+    int result;
+} Event;
 
 typedef struct {
     Job buffer[64];
@@ -23,10 +33,17 @@ typedef struct {
 
 typedef struct {
     JobQueue queue;
-
     pthread_mutex_t mutex;
     pthread_cond_t not_empty;
     pthread_cond_t not_full;
+    Event *events;
+    int event_count;
+    int event_capacity;
+    int produced;
+    int dequeued;
+    int completed;
+    long long result_sum;
+    int max_occupancy;
 } SharedQueue;
 
 typedef struct {
@@ -212,26 +229,65 @@ int dequeue(JobQueue *queue, Job *job) {
 
 // Sets up an empty queue and initializes the mutex and condition variables. If initialization fails, it
 // cleans up anything already initialized.
-int initialize_shared_queue(SharedQueue *shared, int capacity) {
+int initialize_shared_queue(SharedQueue *shared, int capacity, int jobs, int consumers) {
     shared->queue.capacity = capacity;
     shared->queue.head = 0;
     shared->queue.tail = 0;
     shared->queue.occupancy = 0;
+    shared->event_count = 0;
+    shared->event_capacity = 3 * jobs + 2 * consumers;
+    shared->produced = 0;
+    shared->dequeued = 0;
+    shared->completed = 0;
+    shared->result_sum = 0;
+    shared->max_occupancy = 0;
+
+    shared->events = malloc(
+        shared->event_capacity * sizeof(Event)
+    );
+
+    if (shared->events == NULL) {
+        return 0;
+    }
 
     if (pthread_mutex_init(&shared->mutex, NULL) != 0) {
+        free(shared->events);
         return 0;
     }
 
     if (pthread_cond_init(&shared->not_empty, NULL) != 0) {
         pthread_mutex_destroy(&shared->mutex);
+        free(shared->events);
         return 0;
     }
 
     if (pthread_cond_init(&shared->not_full, NULL) != 0) {
         pthread_cond_destroy(&shared->not_empty);
         pthread_mutex_destroy(&shared->mutex);
+        free(shared->events);
         return 0;
     }
+
+    return 1;
+}
+
+// Records an event while the caller holds the queue mutex.
+int record_event(SharedQueue *shared, const char *actor, const char *event, const char *job_id, int result) {
+    if (shared->event_count >= shared->event_capacity) {
+        return 0;
+    }
+
+    Event *entry = &shared->events[shared->event_count];
+
+    entry->seq = shared->event_count + 1;
+    snprintf(entry->actor, sizeof(entry->actor), "%s", actor);
+    snprintf(entry->event, sizeof(entry->event), "%s", event);
+    snprintf(entry->job_id, sizeof(entry->job_id), "%s", job_id);
+
+    entry->occupancy = shared->queue.occupancy;
+    entry->result = result;
+
+    shared->event_count++;
 
     return 1;
 }
@@ -241,6 +297,7 @@ void destroy_shared_queue(SharedQueue *shared) {
     pthread_cond_destroy(&shared->not_full);
     pthread_cond_destroy(&shared->not_empty);
     pthread_mutex_destroy(&shared->mutex);
+    free(shared->events);
 }
 
 Job create_job(int id, int seed) {
@@ -256,7 +313,7 @@ Job create_job(int id, int seed) {
 
 // Adds a job safely. If the queue is full, the producer waits and temporarily releases
 // the mutex so consumers can remove jobs.
-void put_job(SharedQueue *shared, Job job) {
+void put_job(SharedQueue *shared, Job job, const char *actor) {
     pthread_mutex_lock(&shared->mutex);
 
     while (shared->queue.occupancy == shared->queue.capacity) {
@@ -265,6 +322,32 @@ void put_job(SharedQueue *shared, Job job) {
 
     enqueue(&shared->queue, job);
 
+    if (!job.is_stop) {
+        shared->produced++;
+    }
+
+    if (shared->queue.occupancy > shared->max_occupancy) {
+        shared->max_occupancy = shared->queue.occupancy;
+    }
+
+    char job_id[16];
+
+    if (job.is_stop) {
+        snprintf(job_id, sizeof(job_id), "STOP%d", job.id);
+
+        if (!record_event(shared, actor, "STOP_ENQ", job_id, -1)) {
+            fprintf(stderr, "Failed to record STOP_ENQ event.\n");
+            exit(EXIT_FAILURE);
+        }
+    } else {
+        snprintf(job_id, sizeof(job_id), "%d", job.id);
+
+        if (!record_event(shared, actor, "ENQ", job_id, -1)) {
+            fprintf(stderr, "Failed to record ENQ event.\n");
+            exit(EXIT_FAILURE);
+        }
+    }
+
     // Wake a consumer that may be waiting for a job
     pthread_cond_signal(&shared->not_empty);
     pthread_mutex_unlock(&shared->mutex);
@@ -272,7 +355,7 @@ void put_job(SharedQueue *shared, Job job) {
 
 // Removes a job safely. If the queue is empty, the consumer waits and temporarily releases
 // the mutex so producers can add jobs.
-Job get_job(SharedQueue *shared) {
+Job get_job(SharedQueue *shared, const char *actor) {
     pthread_mutex_lock(&shared->mutex);
 
     while (shared->queue.occupancy == 0) {
@@ -281,6 +364,28 @@ Job get_job(SharedQueue *shared) {
 
     Job job;
     dequeue(&shared->queue, &job);
+
+    if (!job.is_stop) {
+        shared->dequeued++;
+    }
+
+    char job_id[16];
+
+    if (job.is_stop) {
+        snprintf(job_id, sizeof(job_id), "STOP%d", job.id);
+
+        if (!record_event(shared, actor, "STOP_GET", job_id, -1)) {
+            fprintf(stderr, "Failed to record STOP_GET event.\n");
+            exit(EXIT_FAILURE);
+        }
+    } else {
+        snprintf(job_id, sizeof(job_id), "%d", job.id);
+
+        if (!record_event(shared, actor, "DEQ", job_id, -1)) {
+            fprintf(stderr, "Failed to record DEQ event.\n");
+            exit(EXIT_FAILURE);
+        }
+    }
 
     // Wake a producer that may be waiting for space
     pthread_cond_signal(&shared->not_full);
@@ -296,9 +401,12 @@ void *producer_worker(void *arg) {
     int id = data->id;
     Configuration *config = data->config;
 
+    char actor[16];
+    snprintf(actor, sizeof(actor), "P%d", id);
+
     for (int job_id = id + 1; job_id <= config->jobs; job_id += config->producers) {
         Job job = create_job(job_id, config->seed);
-        put_job(data->shared, job);
+        put_job(data->shared, job, actor);
     }
 
     return NULL;
@@ -307,8 +415,11 @@ void *producer_worker(void *arg) {
 void *consumer_worker(void *arg) {
     WorkerData *data = (WorkerData *)arg;
 
+    char actor[16];
+    snprintf(actor, sizeof(actor), "C%d", data->id);
+
     while (1) {
-        Job job = get_job(data->shared);
+        Job job = get_job(data->shared, actor);
 
         // A STOP job tells this consumer to exit its loop
         if (job.is_stop) {
@@ -319,9 +430,65 @@ void *consumer_worker(void *arg) {
 
         printf("C%d completed Job %d: result=%d\n",
                data->id, job.id, result);
+
+        char job_id[16];
+        snprintf(job_id, sizeof(job_id), "%d", job.id);
+
+        // Record completion under the mutex, after processing outside the critical section.
+        pthread_mutex_lock(&data->shared->mutex);
+
+        if (!record_event(data->shared, actor, "DONE", job_id, result)) {
+            fprintf(stderr, "Failed to record DONE event.\n");
+            exit(EXIT_FAILURE);
+        }
+
+        data->shared->completed++;
+        data->shared->result_sum += result;
+
+        pthread_mutex_unlock(&data->shared->mutex);
     }
 
     return NULL;
+}
+
+long long elapsed_milliseconds(struct timespec start, struct timespec end) {
+    long long seconds = end.tv_sec - start.tv_sec;
+    long long nanoseconds = end.tv_nsec - start.tv_nsec;
+
+    return seconds * 1000 + nanoseconds / 1000000;
+}
+
+int write_events_csv(const SharedQueue *shared, const char *filename) {
+    FILE *file = fopen(filename, "w");
+
+    if (file == NULL) {
+        perror("Failed to open events CSV");
+        return 0;
+    }
+
+    fprintf(file, "seq,actor,event,job_id,occupancy,result\n");
+
+    for (int i = 0; i < shared->event_count; i++) {
+        const Event *entry = &shared->events[i];
+
+        if (fprintf(file, "%d,%s,%s,%s,%d,", entry->seq, entry->actor, entry->event, entry->job_id, entry->occupancy) < 0) {
+            fclose(file);
+            return 0;
+        }
+
+        if (entry->result == -1) {
+            fprintf(file, "-\n");
+        } else {
+            fprintf(file, "%d\n", entry->result);
+        }
+    }
+
+    if (fclose(file) != 0) {
+        perror("Failed to close events CSV");
+        return 0;
+    }
+
+    return 1;
 }
 
 int main(void) {
@@ -333,7 +500,7 @@ int main(void) {
 
     SharedQueue shared;
 
-    if (!initialize_shared_queue(&shared, config.capacity)) {
+    if (!initialize_shared_queue(&shared, config.capacity, config.jobs, config.consumers)) {
         fprintf(stderr, "Failed to initialize shared queue.\n");
         return 1;
     }
@@ -344,18 +511,19 @@ int main(void) {
     WorkerData producer_data[8];
     WorkerData consumer_data[8];
 
+    struct timespec start_time;
+    clock_gettime(CLOCK_MONOTONIC, &start_time);
+
     for (int i = 0; i < config.consumers; i++) {
         consumer_data[i] = (WorkerData){i, &shared, &config};
 
-        pthread_create(&consumers[i], NULL,
-                       consumer_worker, &consumer_data[i]);
+        pthread_create(&consumers[i], NULL, consumer_worker, &consumer_data[i]);
     }
 
     for (int i = 0; i < config.producers; i++) {
         producer_data[i] = (WorkerData){i, &shared, &config};
 
-        pthread_create(&producers[i], NULL,
-                       producer_worker, &producer_data[i]);
+        pthread_create(&producers[i], NULL, producer_worker, &producer_data[i]);
     }
 
     // Wait for all producers before adding STOP jobs, so consumers do not exit while normal
@@ -364,18 +532,41 @@ int main(void) {
         pthread_join(producers[i], NULL);
     }
 
-    Job stop = {0};
-    stop.is_stop = 1;
-
-    // Add one STOP job per consumer through the same bounded queue
     for (int i = 0; i < config.consumers; i++) {
-        put_job(&shared, stop);
+        Job stop = {0};
+        stop.is_stop = 1;
+        stop.id = i + 1;
+
+        put_job(&shared, stop, "MAIN");
     }
 
     // Wait for all consumers to exit before destroying the shared queue
     for (int i = 0; i < config.consumers; i++) {
         pthread_join(consumers[i], NULL);
     }
+
+    struct timespec end_time;
+    clock_gettime(CLOCK_MONOTONIC, &end_time);
+
+    long long elapsed_ms = elapsed_milliseconds(start_time, end_time);
+
+    printf("Recorded events: %d\n", shared.event_count);
+
+    if (!write_events_csv(&shared, "events.csv")) {
+        fprintf(stderr, "Failed to write events.csv\n");
+        destroy_shared_queue(&shared);
+        return EXIT_FAILURE;
+    }
+
+    printf("Event trace saved to events.csv\n");
+
+    printf("jobs=%d\n", config.jobs);
+    printf("produced=%d\n", shared.produced);
+    printf("dequeued=%d\n", shared.dequeued);
+    printf("completed=%d\n", shared.completed);
+    printf("result_sum=%lld\n", shared.result_sum);
+    printf("max_occupancy=%d\n", shared.max_occupancy);
+    printf("elapsed_ms=%lld\n", elapsed_ms);
 
     destroy_shared_queue(&shared);
 
