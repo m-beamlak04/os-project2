@@ -426,6 +426,15 @@ void *consumer_worker(void *arg) {
             break;
         }
 
+        // Simulate processing time without holding the queue mutex.
+        struct timespec delay;
+        delay.tv_sec = 0;
+        delay.tv_nsec = job.units * data->config->delay_ms * 1000000L;
+
+        while (nanosleep(&delay, &delay) == -1 && errno == EINTR) {
+            // Continue sleeping for the remaining time if interrupted.
+        }
+
         int result = job.payload * job.units + job.id;
 
         printf("C%d completed Job %d: result=%d\n",
