@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <pthread.h>
 #include <time.h>
+#include <semaphore.h>
 
 typedef struct {
     int id;
@@ -31,11 +32,19 @@ typedef struct {
     int occupancy;
 } JobQueue;
 
+typedef enum {
+    MODE_CV,
+    MODE_SEM
+} SyncMode;
+
 typedef struct {
     JobQueue queue;
+    SyncMode mode;
     pthread_mutex_t mutex;
     pthread_cond_t not_empty;
     pthread_cond_t not_full;
+    sem_t empty_slots;
+    sem_t filled_slots;
     Event *events;
     int event_count;
     int event_capacity;
@@ -72,7 +81,7 @@ int validate_integer(const char *text, int *value) {
         return 0;
     }
 
-    while (isspace((unsigned char)*end)) {
+    while (isspace((unsigned char) *end)) {
         end++;
     }
 
@@ -80,7 +89,7 @@ int validate_integer(const char *text, int *value) {
         return 0;
     }
 
-    *value = (int)number;
+    *value = (int) number;
     return 1;
 }
 
@@ -114,7 +123,7 @@ int load_config(const char *filename, Configuration *config) {
 
         char *start = line;
 
-        while (isspace((unsigned char)*start)) {
+        while (isspace((unsigned char) *start)) {
             start++;
         }
 
@@ -137,7 +146,7 @@ int load_config(const char *filename, Configuration *config) {
 
         char *end = key + strlen(key);
 
-        while (end > key && isspace((unsigned char)end[-1])) {
+        while (end > key && isspace((unsigned char) end[-1])) {
             *--end = '\0';
         }
 
@@ -396,7 +405,7 @@ Job get_job(SharedQueue *shared, const char *actor) {
 
 // Each producer generates its assigned job IDs without overlapping with the other producers
 void *producer_worker(void *arg) {
-    WorkerData *data = (WorkerData *)arg;
+    WorkerData *data = (WorkerData *) arg;
 
     int id = data->id;
     Configuration *config = data->config;
@@ -413,7 +422,7 @@ void *producer_worker(void *arg) {
 }
 
 void *consumer_worker(void *arg) {
-    WorkerData *data = (WorkerData *)arg;
+    WorkerData *data = (WorkerData *) arg;
 
     char actor[16];
     snprintf(actor, sizeof(actor), "C%d", data->id);
@@ -480,7 +489,8 @@ int write_events_csv(const SharedQueue *shared, const char *filename) {
     for (int i = 0; i < shared->event_count; i++) {
         const Event *entry = &shared->events[i];
 
-        if (fprintf(file, "%d,%s,%s,%s,%d,", entry->seq, entry->actor, entry->event, entry->job_id, entry->occupancy) < 0) {
+        if (fprintf(file, "%d,%s,%s,%s,%d,", entry->seq, entry->actor, entry->event, entry->job_id,
+                    entry->occupancy) < 0) {
             fclose(file);
             return 0;
         }
@@ -500,11 +510,27 @@ int write_events_csv(const SharedQueue *shared, const char *filename) {
     return 1;
 }
 
-int main(void) {
+int main(int argc, char *argv[]) {
+    if (argc != 3) {
+        fprintf(stderr, "Usage: %s <cv|sem> <config_file>\n", argv[0]);
+        return EXIT_FAILURE;
+    }
+
+    SyncMode mode;
+
+    if (strcmp(argv[1], "cv") == 0) {
+        mode = MODE_CV;
+    } else if (strcmp(argv[1], "sem") == 0) {
+        mode = MODE_SEM;
+    } else {
+        fprintf(stderr, "Invalid mode. Use cv or sem.\n");
+        return EXIT_FAILURE;
+    }
+
     Configuration config;
 
-    if (!load_config("configuration/public.txt", &config)) {
-        return 1;
+    if (!load_config(argv[2], &config)) {
+        return EXIT_FAILURE;
     }
 
     SharedQueue shared;
@@ -513,6 +539,8 @@ int main(void) {
         fprintf(stderr, "Failed to initialize shared queue.\n");
         return 1;
     }
+
+    shared.mode = mode;
 
     pthread_t producers[8];
     pthread_t consumers[8];
