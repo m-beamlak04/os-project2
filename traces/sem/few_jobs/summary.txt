@@ -1,0 +1,12 @@
+C0 completed Job 1: result=457
+C1 completed Job 2: result=757
+Recorded events: 16
+Event trace saved to events.csv
+jobs=2
+produced=2
+dequeued=2
+completed=2
+result_sum=1214
+max_occupancy=1
+elapsed_ms=0
+All threads finished successfully.
