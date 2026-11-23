@@ -238,7 +238,8 @@ int dequeue(JobQueue *queue, Job *job) {
 
 // Sets up an empty queue and initializes the mutex and condition variables. If initialization fails, it
 // cleans up anything already initialized.
-int initialize_shared_queue(SharedQueue *shared, int capacity, int jobs, int consumers) {
+int initialize_shared_queue(SharedQueue *shared, int capacity, int jobs, int consumers, SyncMode mode) {
+    shared->mode = mode;
     shared->queue.capacity = capacity;
     shared->queue.head = 0;
     shared->queue.tail = 0;
@@ -277,6 +278,25 @@ int initialize_shared_queue(SharedQueue *shared, int capacity, int jobs, int con
         return 0;
     }
 
+    if (mode == MODE_SEM) {
+        if (sem_init(&shared->empty_slots, 0, capacity) != 0) {
+            pthread_cond_destroy(&shared->not_full);
+            pthread_cond_destroy(&shared->not_empty);
+            pthread_mutex_destroy(&shared->mutex);
+            free(shared->events);
+            return 0;
+        }
+
+        if (sem_init(&shared->filled_slots, 0, 0) != 0) {
+            sem_destroy(&shared->empty_slots);
+            pthread_cond_destroy(&shared->not_full);
+            pthread_cond_destroy(&shared->not_empty);
+            pthread_mutex_destroy(&shared->mutex);
+            free(shared->events);
+            return 0;
+        }
+    }
+
     return 1;
 }
 
@@ -303,6 +323,11 @@ int record_event(SharedQueue *shared, const char *actor, const char *event, cons
 
 // Releases the synchronization resources after all threads have finished
 void destroy_shared_queue(SharedQueue *shared) {
+    if (shared->mode == MODE_SEM) {
+        sem_destroy(&shared->filled_slots);
+        sem_destroy(&shared->empty_slots);
+    }
+
     pthread_cond_destroy(&shared->not_full);
     pthread_cond_destroy(&shared->not_empty);
     pthread_mutex_destroy(&shared->mutex);
@@ -323,10 +348,22 @@ Job create_job(int id, int seed) {
 // Adds a job safely. If the queue is full, the producer waits and temporarily releases
 // the mutex so consumers can remove jobs.
 void put_job(SharedQueue *shared, Job job, const char *actor) {
+    if (shared->mode == MODE_SEM) {
+        // Wait for an available queue slot before locking
+        while (sem_wait(&shared->empty_slots) == -1) {
+            if (errno != EINTR) {
+                perror("sem_wait empty_slots");
+                exit(EXIT_FAILURE);
+            }
+        }
+    }
+
     pthread_mutex_lock(&shared->mutex);
 
-    while (shared->queue.occupancy == shared->queue.capacity) {
-        pthread_cond_wait(&shared->not_full, &shared->mutex);
+    if (shared->mode == MODE_CV) {
+        while (shared->queue.occupancy == shared->queue.capacity) {
+            pthread_cond_wait(&shared->not_full, &shared->mutex);
+        }
     }
 
     enqueue(&shared->queue, job);
@@ -358,17 +395,39 @@ void put_job(SharedQueue *shared, Job job, const char *actor) {
     }
 
     // Wake a consumer that may be waiting for a job
-    pthread_cond_signal(&shared->not_empty);
+    if (shared->mode == MODE_CV) {
+        pthread_cond_signal(&shared->not_empty);
+    }
+
     pthread_mutex_unlock(&shared->mutex);
+
+    if (shared->mode == MODE_SEM) {
+        if (sem_post(&shared->filled_slots) == -1) {
+            perror("sem_post filled_slots");
+            exit(EXIT_FAILURE);
+        }
+    }
 }
 
 // Removes a job safely. If the queue is empty, the consumer waits and temporarily releases
 // the mutex so producers can add jobs.
 Job get_job(SharedQueue *shared, const char *actor) {
+    if (shared->mode == MODE_SEM) {
+        // Wait until a job is available before locking
+        while (sem_wait(&shared->filled_slots) == -1) {
+            if (errno != EINTR) {
+                perror("sem_wait filled_slots");
+                exit(EXIT_FAILURE);
+            }
+        }
+    }
+
     pthread_mutex_lock(&shared->mutex);
 
-    while (shared->queue.occupancy == 0) {
-        pthread_cond_wait(&shared->not_empty, &shared->mutex);
+    if (shared->mode == MODE_CV) {
+        while (shared->queue.occupancy == 0) {
+            pthread_cond_wait(&shared->not_empty, &shared->mutex);
+        }
     }
 
     Job job;
@@ -397,8 +456,18 @@ Job get_job(SharedQueue *shared, const char *actor) {
     }
 
     // Wake a producer that may be waiting for space
-    pthread_cond_signal(&shared->not_full);
+    if (shared->mode == MODE_CV) {
+        pthread_cond_signal(&shared->not_full);
+    }
+
     pthread_mutex_unlock(&shared->mutex);
+
+    if (shared->mode == MODE_SEM) {
+        if (sem_post(&shared->empty_slots) == -1) {
+            perror("sem_post empty_slots");
+            exit(EXIT_FAILURE);
+        }
+    }
 
     return job;
 }
@@ -535,7 +604,7 @@ int main(int argc, char *argv[]) {
 
     SharedQueue shared;
 
-    if (!initialize_shared_queue(&shared, config.capacity, config.jobs, config.consumers)) {
+    if (!initialize_shared_queue(&shared, config.capacity, config.jobs, config.consumers, mode)) {
         fprintf(stderr, "Failed to initialize shared queue.\n");
         return 1;
     }

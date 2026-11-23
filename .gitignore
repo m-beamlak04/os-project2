@@ -4,6 +4,7 @@
 # CMake build directories
 cmake-build-*/
 build/
+build-linux/
 
 # Compiled files
 *.o
