@@ -1,0 +1,16 @@
+--- working_main.c	2026-11-27 19:00:06.400970837 +0000
++++ mutated_main.c	2026-11-27 19:06:40.925678116 +0000
+@@ -462,12 +462,7 @@
+ 
+     pthread_mutex_unlock(&shared->mutex);
+ 
+-    if (shared->mode == MODE_SEM) {
+-        if (sem_post(&shared->empty_slots) == -1) {
+-            perror("sem_post empty_slots");
+-            exit(EXIT_FAILURE);
+-        }
+-    }
++   //Intentional mutation: omit returning the empty-slot permit to investiage a semaphore synchornization hang.
+ 
+     return job;
+ }

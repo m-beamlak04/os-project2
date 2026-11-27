@@ -1,0 +1,30 @@
+Investigation #1 – Missing Semaphore Permit
+
+Type: Intentional controlled mutation
+
+Defect and hypothesis:
+I intentionally removed the sem_post() operation for empty_slots inside get_job() in a separate copy of the program.
+My hypothesis was that producers would eventually become blocked because consumers were no longer returning empty-slot
+permits after removing jobs from the queue.
+
+Baseline test:
+I used the tiny_buffer configuration in semaphore mode, which contains 12 jobs, 3 producers, 2 consumers, and a queue
+capacity of 1. The original program successfully completed all 12 jobs with a result sum of 12664 and recorded 40 events.
+
+Observed failure:
+After introducing the mutation, I ran the same configuration with a 10-second timeout. Only Job 1 was completed before
+the program stopped making progress. The exit status was 124, confirming that the timeout expired.
+
+Cause:
+Although the consumer removed the job and made space in the queue, the empty_slots semaphore remained at zero.
+This prevented producers from adding more jobs, while consumers eventually waited for more jobs to become available.
+
+Repair and rerun:
+I restored the original sem_post() block, rebuilt the program, and reran the same configuration. All 12 jobs completed
+successfully, with 40 recorded events, a result sum of 12664, and an exit status of 0.
+
+Conclusion:
+This investigation helped me understand why maintaining the correct semaphore count is important. Having available
+space in the actual queue does not guarantee progress if the semaphore does not correctly represent that available space.
+
+Note: The mutation was performed in a temporary copy, and the final project source was not modified.
