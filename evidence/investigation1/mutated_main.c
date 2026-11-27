@@ -462,7 +462,7 @@ Job get_job(SharedQueue *shared, const char *actor) {
 
     pthread_mutex_unlock(&shared->mutex);
 
-   //Intentional mutation: omit returning the empty-slot permit to investiage a semaphore synchornization hang.
+    // Intentional mutation: omit returning the empty-slot permit to investigate a semaphore synchronization hang.
 
     return job;
 }

@@ -1,0 +1,31 @@
+Investigation #2 – Missing Job Result Validation
+
+Type: Intentional controlled mutation
+
+Defect and hypothesis:
+I intentionally removed the individual job result validation from a separate copy of the TraceChecker.
+My hypothesis was that the checker would accept a corrupted trace because the result sum was calculated using
+expected results rather than the actual results recorded in the CSV file.
+
+Baseline test:
+I used the previously created corrupted trace where Job 1's result was changed from 457 to 999999. The original
+checker correctly detected the incorrect result at event 6 and rejected the trace with an exit status of 1.
+
+Observed failure:
+After introducing the mutation, I rebuilt the checker and tested the same corrupted trace. The checker incorrectly
+reported PASS with a result sum of 3852, 22 recorded events, and an exit status of 0.
+
+Cause:
+Without the individual result comparison, the checker did not detect the incorrect value in the CSV file. The total
+result sum validation also did not catch the error because the checker accumulated the calculated expected results
+instead of the actual recorded results.
+
+Repair and rerun:
+I restored the original validation block, rebuilt the checker, and tested the same corrupted trace again. The checker
+correctly detected the incorrect result for Job 1 and rejected the trace with an exit status of 1.
+
+Conclusion:
+This investigation helped me understand why individual validation checks are important and why a PASS verdict alone
+does not guarantee correctness if the checker itself has a defect.
+
+Note: The mutation was performed in a temporary copy, and the final project source was not modified.
