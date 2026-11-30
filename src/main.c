@@ -212,6 +212,7 @@ int load_config(const char *filename, Configuration *config) {
     return 1;
 }
 
+// Adds a job at the tail and wraps around when reaching the end of the buffer.
 int enqueue(JobQueue *queue, Job job) {
     if (queue->occupancy == queue->capacity) {
         return 0;
@@ -224,6 +225,7 @@ int enqueue(JobQueue *queue, Job job) {
     return 1;
 }
 
+// Removes the oldest job from the head of the queue to maintain FIFO order.
 int dequeue(JobQueue *queue, Job *job) {
     if (queue->occupancy == 0) {
         return 0;
@@ -236,8 +238,8 @@ int dequeue(JobQueue *queue, Job *job) {
     return 1;
 }
 
-// Sets up an empty queue and initializes the mutex and condition variables. If initialization fails, it
-// cleans up anything already initialized.
+// Initializes the shared queue and synchronization resources.
+// If initialization fails, previously initialized resources are cleaned up.
 int initialize_shared_queue(SharedQueue *shared, int capacity, int jobs, int consumers, SyncMode mode) {
     shared->mode = mode;
     shared->queue.capacity = capacity;
@@ -246,6 +248,7 @@ int initialize_shared_queue(SharedQueue *shared, int capacity, int jobs, int con
     shared->queue.occupancy = 0;
     shared->event_count = 0;
     shared->event_capacity = 3 * jobs + 2 * consumers;
+    // Each normal job has three events, and each STOP job has two events.
     shared->produced = 0;
     shared->dequeued = 0;
     shared->completed = 0;
@@ -278,6 +281,7 @@ int initialize_shared_queue(SharedQueue *shared, int capacity, int jobs, int con
         return 0;
     }
 
+    // Initially, all queue slots are empty and no jobs are available.
     if (mode == MODE_SEM) {
         if (sem_init(&shared->empty_slots, 0, capacity) != 0) {
             pthread_cond_destroy(&shared->not_full);
@@ -334,6 +338,7 @@ void destroy_shared_queue(SharedQueue *shared) {
     free(shared->events);
 }
 
+// Generates consistent job values based on the job ID and configuration seed.
 Job create_job(int id, int seed) {
     Job job;
 
@@ -345,11 +350,11 @@ Job create_job(int id, int seed) {
     return job;
 }
 
-// Adds a job safely. If the queue is full, the producer waits and temporarily releases
-// the mutex so consumers can remove jobs.
+// Safely adds a job using the selected synchronization mode.
+// The producer waits when there is no available space in the queue.
 void put_job(SharedQueue *shared, Job job, const char *actor) {
     if (shared->mode == MODE_SEM) {
-        // Wait for an available queue slot before locking
+        // Wait for an available queue slot before locking.
         while (sem_wait(&shared->empty_slots) == -1) {
             if (errno != EINTR) {
                 perror("sem_wait empty_slots");
@@ -361,6 +366,7 @@ void put_job(SharedQueue *shared, Job job, const char *actor) {
     pthread_mutex_lock(&shared->mutex);
 
     if (shared->mode == MODE_CV) {
+        // Recheck the queue condition after waking up.
         while (shared->queue.occupancy == shared->queue.capacity) {
             pthread_cond_wait(&shared->not_full, &shared->mutex);
         }
@@ -401,6 +407,7 @@ void put_job(SharedQueue *shared, Job job, const char *actor) {
 
     pthread_mutex_unlock(&shared->mutex);
 
+    // Notify a waiting consumer that another job is available.
     if (shared->mode == MODE_SEM) {
         if (sem_post(&shared->filled_slots) == -1) {
             perror("sem_post filled_slots");
@@ -409,11 +416,11 @@ void put_job(SharedQueue *shared, Job job, const char *actor) {
     }
 }
 
-// Removes a job safely. If the queue is empty, the consumer waits and temporarily releases
-// the mutex so producers can add jobs.
+// Safely removes a job using the selected synchronization mode.
+// The consumer waits when there are no available jobs.
 Job get_job(SharedQueue *shared, const char *actor) {
     if (shared->mode == MODE_SEM) {
-        // Wait until a job is available before locking
+        // Wait until a job is available before locking.
         while (sem_wait(&shared->filled_slots) == -1) {
             if (errno != EINTR) {
                 perror("sem_wait filled_slots");
@@ -425,6 +432,7 @@ Job get_job(SharedQueue *shared, const char *actor) {
     pthread_mutex_lock(&shared->mutex);
 
     if (shared->mode == MODE_CV) {
+        // Recheck that a job is available after waking up.
         while (shared->queue.occupancy == 0) {
             pthread_cond_wait(&shared->not_empty, &shared->mutex);
         }
@@ -462,6 +470,7 @@ Job get_job(SharedQueue *shared, const char *actor) {
 
     pthread_mutex_unlock(&shared->mutex);
 
+    // Return the empty-slot permit so another producer can add a job.
     if (shared->mode == MODE_SEM) {
         if (sem_post(&shared->empty_slots) == -1) {
             perror("sem_post empty_slots");
@@ -545,6 +554,7 @@ long long elapsed_milliseconds(struct timespec start, struct timespec end) {
     return seconds * 1000 + nanoseconds / 1000000;
 }
 
+// Writes the recorded events to a CSV file after all worker threads have finished.
 int write_events_csv(const SharedQueue *shared, const char *filename) {
     FILE *file = fopen(filename, "w");
 
@@ -564,6 +574,7 @@ int write_events_csv(const SharedQueue *shared, const char *filename) {
             return 0;
         }
 
+        // Events without a processing result are represented by a dash.
         if (entry->result == -1) {
             fprintf(file, "-\n");
         } else {
@@ -618,6 +629,8 @@ int main(int argc, char *argv[]) {
     WorkerData consumer_data[8];
 
     struct timespec start_time;
+
+    // Use a monotonic clock to measure execution time.
     clock_gettime(CLOCK_MONOTONIC, &start_time);
 
     for (int i = 0; i < config.consumers; i++) {
@@ -638,6 +651,7 @@ int main(int argc, char *argv[]) {
         pthread_join(producers[i], NULL);
     }
 
+    // Add one STOP job per consumer so every consumer can exit normally.
     for (int i = 0; i < config.consumers; i++) {
         Job stop = {0};
         stop.is_stop = 1;

@@ -53,6 +53,7 @@ int parse_job_id(const char *text, int is_stop, int *id) {
         return 0;
     }
 
+    // Use negative IDs to distinguish STOP jobs from normal jobs.
     *id = is_stop ? -(int) value : (int) value;
     return 1;
 }
@@ -255,6 +256,7 @@ int main(int argc, char *argv[]) {
             return EXIT_FAILURE;
         }
 
+        // Verify that each job was enqueued by its assigned producer.
         if (strcmp(event, "ENQ") == 0) {
             int producer_id;
             int job_number;
@@ -301,6 +303,7 @@ int main(int argc, char *argv[]) {
                     return EXIT_FAILURE;
                 }
             } else if (strcmp(event, "DEQ") == 0) {
+                // A consumer must finish its current job before dequeuing another.
                 if (current_job[consumer_id] != 0) {
                     fprintf(stderr,
                             "FAIL: Consumer C%d cannot dequeue another job at event %d.\n",
@@ -319,6 +322,7 @@ int main(int argc, char *argv[]) {
                     return EXIT_FAILURE;
                 }
             } else {
+                // Verify that the consumer completes the same job it dequeued.
                 if (current_job[consumer_id] != id) {
                     fprintf(stderr,
                             "FAIL: Consumer C%d completed the wrong job at event %d.\n",
@@ -397,6 +401,7 @@ int main(int argc, char *argv[]) {
                     return EXIT_FAILURE;
                 }
 
+                // A consumer cannot receive a STOP job twice or while it has unfinished work.
                 if (consumer_stopped[consumer_id] || current_job[consumer_id] != 0) {
                     fprintf(stderr,
                             "FAIL: Consumer C%d cannot receive STOP at event %d.\n",
@@ -437,6 +442,7 @@ int main(int argc, char *argv[]) {
             }
         }
 
+        // Reconstruct the queue from recorded events to independently verify FIFO order.
         if (strcmp(event, "ENQ") == 0 || strcmp(event, "STOP_ENQ") == 0) {
             int id;
             int is_stop = strcmp(event, "STOP_ENQ") == 0;
@@ -466,6 +472,7 @@ int main(int argc, char *argv[]) {
                 return EXIT_FAILURE;
             }
 
+            // The removed job must match the oldest job in the reconstructed queue.
             if (queue.occupancy == 0 || queue.jobs[queue.head] != id) {
                 fprintf(stderr, "FAIL: FIFO violation at event %d.\n", seq);
                 fclose(file);
@@ -476,6 +483,7 @@ int main(int argc, char *argv[]) {
             queue.occupancy--;
         }
 
+        // Compare the recorded occupancy with the independently calculated occupancy.
         if (occupancy != queue.occupancy) {
             fprintf(stderr,
                     "FAIL: Occupancy mismatch at event %d (expected %d, found %d).\n",
