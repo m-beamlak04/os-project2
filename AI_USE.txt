@@ -1,0 +1,47 @@
+AI USE DISCLOSURE
+Operating Systems – Project 2
+
+AI Tool Used: ChatGPT
+
+1. PURPOSE OF AI USE
+
+Throughout this project, I used ChatGPT to help break down the project requirements, clarify unfamiliar concepts, and
+assist with debugging and testing.
+
+2. TASK-RELEVANT PROMPTS AND RESPONSES
+
+Concept explanation:
+- I asked for clarification on some of the project-specific requirements that I was unfamiliar with, such as how STOP
+jobs work and how event traces are recorded and validated.
+
+Debugging:
+- When I encountered errors or unexpected behavior, I shared relevant parts of my code and terminal outputs to help
+identify the problem and discuss possible solutions.
+- I also used ChatGPT for code suggestions and feedback when reviewing and debugging my implementation.
+
+Linux environment:
+- Since I was developing the project on macOS using CLion, I used ChatGPT to help set up Docker and understand the
+terminal commands needed to build and test my project in Linux.
+
+Testing and evidence:
+- I used ChatGPT to help with terminal commands for running tests and saving program outputs, CSV traces, checker
+results, and exit statuses.
+- Because of the number of required tests, I used AI assistance to create run_evidence.sh to automate repetitive
+testing and evidence collection.
+- I also used it to help with timeout commands, source copies, and diff files for the debugging investigations.
+
+3. AFFECTED FILES
+
+- C source files (debugging assistance and code review)
+- CMakeLists.txt (Linux build compatibility)
+- run_evidence.sh (automated testing and evidence collection)
+- Test configurations and debugging investigation files
+
+4. MY CONTRIBUTIONS AND VERIFICATION
+
+- Throughout development, I worked on the project by implementing the code in smaller stages, reviewing and testing
+each part, and making changes as needed. I also maintained Git commits to keep track of my progress. I personally ran
+the programs and tests in CLion and the Linux Docker environment, including the required test cases, corrupted traces,
+and both debugging investigations. While I used AI assistance with some of the testing commands and automation, all
+the saved program outputs, CSV traces, exit statuses, and debugging results came from actual executions of the programs
+in my development environment.
