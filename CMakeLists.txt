@@ -10,4 +10,4 @@ add_executable(OperatingSystemsProject2 src/main.c)
 add_executable(RaceExperiment src/race.c)
 
 # Independent CSV trace checker
-add_executable(TraceChecker src/trace_checker.c)
+add_executable(TraceChecker checker/trace_checker.c)
